@@ -5,8 +5,8 @@ import SwiftUI
 /// logic that forces the highest-priority connected device to be the default.
 @MainActor
 final class AudioManager: ObservableObject {
-    private let service = CoreAudioService()
-    private let defaults = UserDefaults.standard
+    private let service: AudioServicing
+    private let defaults: UserDefaults
 
     @Published private(set) var connected: [AudioDevice] = []
     @Published private(set) var known: [String: KnownDevice] = [:]
@@ -22,7 +22,10 @@ final class AudioManager: ObservableObject {
         didSet { defaults.set(autoInput, forKey: Keys.autoInput); if autoInput { apply(.input) } }
     }
 
-    init() {
+    init(service: AudioServicing = CoreAudioService(), defaults: UserDefaults = .standard) {
+        self.service = service
+        self.defaults = defaults
+
         autoOutput = defaults.object(forKey: Keys.autoOutput) as? Bool ?? true
         autoInput = defaults.object(forKey: Keys.autoInput) as? Bool ?? true
         outputOrder = defaults.stringArray(forKey: Keys.outputOrder) ?? []

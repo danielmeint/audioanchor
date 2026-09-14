@@ -1,82 +1,65 @@
-# AudioAnchor
+# AudioAnchor ⚓️
 
-A tiny, open-source macOS menu bar app that keeps your **preferred audio input and
-output devices** as the system default — no matter what macOS tries to do when you
-plug things in or out.
+A lightweight macOS menu bar app that keeps your preferred audio input and output devices active.
 
-It's a free, [MIT-licensed](LICENSE) clone of the idea behind apps like *SoundAnchor*.
-You set a priority order for your speakers/headphones and microphones; AudioAnchor
-makes sure the highest-priority *connected* device is always the default.
-
-> The classic annoyance: you connect AirPods and macOS switches your input to the
-> AirPods' awful mic, tanking the audio quality. AudioAnchor pins your real mic back.
+Rank your devices by priority once. Whenever devices connect, disconnect, or macOS tries to hijack your defaults (like switching to an AirPods mic), AudioAnchor automatically restores your highest-priority connected device.
 
 ## Features
 
-- 🎚️ **Priority-based auto-switching** — rank devices; the top connected one wins.
-- 🎧 **Separate input & output lists**, each with its own auto-switch toggle.
-- 🧠 **Device memory** — remembers devices even while unplugged, so you can pre-rank them.
-- 🖱️ **Click to activate** a device now (it jumps to the top of the list).
-- 🚀 **Launch at login** (via `SMAppService`).
-- 🪶 Native Swift / SwiftUI, lives entirely in the menu bar. macOS 13+.
+- 🎚️ **Priority-based switching** — Set your preferred device order; the top connected device always wins.
+- 🎧 **Independent controls** — Separate priority lists and auto-switch toggles for inputs and outputs.
+- 🧠 **Device memory** — Remembers devices while disconnected so you can pre-rank your setups.
+- ⚡️ **Quick switch** — Click any device in the list to immediately set it as default.
+- 🚀 **Launch at login** — Native `SMAppService` integration.
+- 🪶 **Lightweight** — Built with native Swift/SwiftUI; lives quietly in the menu bar. macOS 13+.
 
-## Install
+## Installation
 
 ### Homebrew
 
 ```sh
 brew tap danielmeint/tap
-brew trust danielmeint/tap   # newer Homebrew requires trusting third-party taps
+brew trust danielmeint/tap
 brew install --cask audioanchor
 ```
 
+### Manual
+
+Download the latest release from the [Releases](https://github.com/danielmeint/audioanchor/releases) page and move `AudioAnchor.app` to your `/Applications` folder.
+
 ### Build from source
 
-Requires Xcode 15+ (Swift 5.9+) on macOS 13+.
+Requires macOS 13+ and Xcode 15+ (Swift 5.9+).
 
 ```sh
 git clone https://github.com/danielmeint/audioanchor.git
 cd audioanchor
-./build.sh --run        # builds dist/AudioAnchor.app and launches it
+./build.sh --run
 ```
 
-## How it works
+## How It Works
 
-`CoreAudioService` wraps the CoreAudio HAL: it enumerates devices
-(`kAudioHardwarePropertyDevices`), reads channel counts to classify input/output, and
-gets/sets the default device (`kAudioHardwarePropertyDefaultOutputDevice` /
-`…DefaultInputDevice` / `…DefaultSystemOutputDevice`). It registers property listeners
-so the app reacts the instant a device is connected, removed, or the default changes.
+AudioAnchor interfaces directly with the CoreAudio HAL (`CoreAudioService.swift`) to listen for hardware changes and default device updates in real time.
 
-`AudioManager` holds the priority lists (persisted in `UserDefaults`, keyed by the
-device **UID** so they survive reconnects) and, on every change, forces the
-highest-priority connected device to be the default when auto-switch is on.
+Devices are tracked by their CoreAudio UID rather than their transient device ID, so your priority order survives reboots and reconnects. When a change occurs, `AudioManager.swift` reasserts the highest-priority connected device as the system default.
 
 ```
 Sources/AudioAnchor/
-├── AudioAnchorApp.swift    # @main, MenuBarExtra scene
-├── AudioDevice.swift       # models + AudioDirection (CoreAudio scope/selector mapping)
+├── AudioAnchorApp.swift    # App entry point & MenuBarExtra scene
+├── AudioDevice.swift       # Models & CoreAudio scope/direction mapping
+├── AudioServicing.swift    # Protocol boundary over CoreAudio (swappable in tests)
 ├── CoreAudioService.swift  # CoreAudio HAL wrapper
-├── AudioManager.swift      # state, persistence, priority/switching logic
-├── LoginItem.swift         # launch-at-login (SMAppService)
-└── Views.swift             # SwiftUI menu UI
+├── AudioManager.swift      # State management, persistence & priority logic
+├── LoginItem.swift         # Launch-at-login integration
+└── Views.swift             # SwiftUI menu bar interface
 ```
 
-## Releasing (signed + notarized)
+Run the test suite with `swift test`.
 
-GUI apps distributed outside the App Store must be Developer ID–signed and notarized,
-or Gatekeeper blocks them (Homebrew quarantines casks by default). Once you have an
-Apple Developer account:
+## Releasing
 
-```sh
-SIGN_ID="Developer ID Application: Your Name (TEAMID)" ./build.sh --universal
-# then: notarytool submit (zip) --wait, and staple the ticket, then ship the zip + cask
-```
-
-A starter cask lives in [`Casks/audioanchor.rb`](Casks/audioanchor.rb).
+Builds are Developer ID–signed, notarized, and stapled by [`.github/workflows/release.yml`](.github/workflows/release.yml) when a `v*` tag is pushed, then published to the Homebrew tap. See [RELEASING.md](RELEASING.md) for the signing setup and how to cut a release.
 
 ## License
 
-MIT — see [LICENSE](LICENSE). Built fresh, with
-[tobi/AudioPriorityBar](https://github.com/tobi/AudioPriorityBar) and
-[deweller/switchaudio-osx](https://github.com/deweller/switchaudio-osx) as references.
+[MIT](LICENSE) — inspired by [tobi/AudioPriorityBar](https://github.com/tobi/AudioPriorityBar) and [deweller/switchaudio-osx](https://github.com/deweller/switchaudio-osx).

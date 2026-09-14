@@ -8,6 +8,11 @@ let package = Package(
         .executableTarget(
             name: "AudioAnchor",
             path: "Sources/AudioAnchor"
-        )
+        ),
+        .testTarget(
+            name: "AudioAnchorTests",
+            dependencies: ["AudioAnchor"],
+            path: "Tests/AudioAnchorTests"
+        ),
     ]
 )

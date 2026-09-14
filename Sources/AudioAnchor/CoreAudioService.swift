@@ -7,7 +7,7 @@ import Foundation
 /// References for the property selectors used here:
 ///   - deweller/switchaudio-osx (C reference for get/set default device)
 ///   - Apple AudioHardware.h
-final class CoreAudioService {
+final class CoreAudioService: AudioServicing {
     private let systemObject = AudioObjectID(kAudioObjectSystemObject)
     private var listeners: [(AudioObjectPropertyAddress, AudioObjectPropertyListenerBlock)] = []
 
