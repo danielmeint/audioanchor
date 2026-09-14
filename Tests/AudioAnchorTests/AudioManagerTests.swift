@@ -10,6 +10,8 @@ final class AudioManagerTests: XCTestCase {
     private var service: FakeAudioService!
     private var defaults: UserDefaults!
     private var suiteName: String!
+    /// Retained so the manager outlives `makeManager()`; see DeviceMemoryTests.
+    private var manager: AudioManager!
 
     override func setUp() {
         super.setUp()
@@ -22,13 +24,17 @@ final class AudioManagerTests: XCTestCase {
         // Each test gets a throwaway suite; without this they pile up in
         // ~/Library/Preferences and leak state between runs.
         defaults.removePersistentDomain(forName: suiteName)
+        manager = nil
         defaults = nil
         service = nil
         super.tearDown()
     }
 
+    /// Creating a second manager releases the first, simulating a relaunch.
+    @discardableResult
     private func makeManager() -> AudioManager {
-        AudioManager(service: service, defaults: defaults)
+        manager = AudioManager(service: service, defaults: defaults)
+        return manager
     }
 
     // MARK: - Seeding
@@ -50,7 +56,7 @@ final class AudioManagerTests: XCTestCase {
     func testDevicesAreRememberedAcrossManagerInstances() {
         service.devices = [.output("Speakers", uid: "built-in", id: 1)]
         service.defaults[.output] = 1
-        _ = makeManager()
+        makeManager()
 
         // Nothing connected the second time around: the device must still be listed.
         let fresh = FakeAudioService()
@@ -291,7 +297,7 @@ final class AudioManagerTests: XCTestCase {
     // MARK: - Lifecycle
 
     func testManagerSubscribesToHardwareChanges() {
-        _ = makeManager()
+        makeManager()
         XCTAssertTrue(service.isListening)
     }
 }

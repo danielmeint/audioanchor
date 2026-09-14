@@ -19,8 +19,42 @@ struct KnownDevice: Codable, Identifiable, Hashable {
     var name: String
     var hasOutput: Bool
     var hasInput: Bool
+    /// When this device was last seen connected. Stale entries are pruned so that
+    /// transports which mint a fresh UID per connection (AirPlay) can't grow the
+    /// list without bound.
+    var lastSeen: Date
 
     var id: String { uid }
+
+    /// Identity and capabilities, ignoring `lastSeen`.
+    func matchesMetadata(of other: KnownDevice) -> Bool {
+        uid == other.uid && name == other.name
+            && hasOutput == other.hasOutput && hasInput == other.hasInput
+    }
+
+    init(uid: String, name: String, hasOutput: Bool, hasInput: Bool, lastSeen: Date) {
+        self.uid = uid
+        self.name = name
+        self.hasOutput = hasOutput
+        self.hasInput = hasInput
+        self.lastSeen = lastSeen
+    }
+
+    /// Entries written before `lastSeen` existed decode with this sentinel;
+    /// `AudioManager` replaces it with the current time on load, so upgrading gives
+    /// every remembered device the full retention window rather than wiping a list
+    /// the user spent time ranking. The sentinel keeps the substitution on the
+    /// manager's injected clock instead of reaching for the global one here.
+    static let lastSeenUnknown = Date.distantPast
+
+    init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        uid = try container.decode(String.self, forKey: .uid)
+        name = try container.decode(String.self, forKey: .name)
+        hasOutput = try container.decode(Bool.self, forKey: .hasOutput)
+        hasInput = try container.decode(Bool.self, forKey: .hasInput)
+        lastSeen = try container.decodeIfPresent(Date.self, forKey: .lastSeen) ?? Self.lastSeenUnknown
+    }
 }
 
 /// A row shown in the UI: a known device plus its live state.

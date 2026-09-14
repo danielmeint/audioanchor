@@ -54,33 +54,57 @@ precisely the code you do not want to change untested.
 
 No behaviour changes in this phase — that is the point of it.
 
-## Phase 2 — Device identity and memory hygiene
+## Phase 2a — Retention pruning ✅
 
-Two independent mechanisms; the second is the safety net for the first.
+`KnownDevice` gains `lastSeen: Date`, stamped on every `refresh()`. Disconnected
+entries unseen for `memoryRetention` (30 days) are dropped, along with any order
+entries that have no device behind them.
 
-**Pruning (the robust fix).** Add `lastSeen: Date` to `KnownDevice`, stamp it on
-every `refresh()`, and drop disconnected entries older than N days on launch.
-This bounds growth regardless of what UID scheme macOS invents next, and needs no
-guessing about undocumented properties.
+This is what actually bounds growth, and it holds regardless of what UID scheme
+macOS invents next — a ghost never reappears under its old UID, so it ages out,
+while a device you keep using keeps getting refreshed.
 
-**Identity collapsing (the precise fix).** Persist against a derived `stableKey`
-rather than the raw UID:
+Two details that mattered:
 
-- Transport `kAudioDeviceTransportTypeAirPlay` → collapse all AirPlay virtuals to
-  one entry.
-- `AppleUSBAudioEngine:` UIDs → strip the trailing `:locationID:` segment so a
-  device keeps its rank across ports.
-- Everything else → the UID unchanged.
+- **Write throttling.** `lastSeen` moves on every HAL notification, so persisting
+  whenever it differs would write on every event. A write only happens when the
+  device metadata changed or the stored timestamp has drifted more than
+  `lastSeenPersistInterval` (1 hour) — negligible against a 30-day window.
+- **Migration.** Entries written before `lastSeen` existed decode to a sentinel
+  that `AudioManager` replaces with the current time on load, so upgrading grants
+  the full retention window instead of wiping a hand-ranked list. Verified
+  against the real 23-entry payload: all 23 decode, all 23 migrate, none are
+  pruned on first launch. The AirPlay ghosts age out on their own over the next
+  30 days; Phase 3's "forget all offline" is the instant cleanup.
 
-Not yet verified: only the three built-ins were connected when the properties
-were probed, and their `kAudioDevicePropertyModelUID` values are generic
-(`"Speaker"`, `"Digital Mic"`), which confirms ModelUID alone is *not* a safe
-key — two distinct devices of one model would merge. **Before implementing, probe
-with an AirPlay target and the webcam actually connected.** The two EarPods pairs
-have distinct serials in their UIDs and must not collapse.
+## Phase 2b — Identity collapsing (blocked on hardware)
 
-Also needed: a one-time migration that rewrites existing prefs onto the new keys,
-so this cleans up the 23 entries rather than adding a 24th scheme.
+Persist against a derived `stableKey` rather than the raw UID, so one physical
+device is one entry.
+
+**The rule in the first draft of this plan was wrong.** It said to strip the
+trailing `:locationID:` segment from `AppleUSBAudioEngine:` UIDs. But field 4 is
+the USB *serial number* when the descriptor provides one, and only falls back to
+a location ID when it doesn't:
+
+```
+AppleUSBAudioEngine:Apple, Inc.:EarPods:F9HXLVJYX5:1          ← serial, stable
+AppleUSBAudioEngine:Unknown Manufacturer:HD Pro Webcam C920:2110000:3   ← locationID
+```
+
+Stripping it blindly would merge the two genuinely different EarPods pairs. The
+two cases are separable by shape (location IDs are pure hex ending in `0000`;
+both EarPods serials contain non-hex letters), but that is string archaeology and
+wants checking against more than five samples.
+
+Still unverified: only the three built-ins were connected when transport types
+were probed. Their `kAudioDevicePropertyModelUID` values are generic (`"Speaker"`,
+`"Digital Mic"`), which confirms ModelUID alone is *not* a safe key — two distinct
+devices of one model would merge.
+
+**Before implementing, probe with an AirPlay target and the webcam connected**, to
+confirm `kAudioDeviceTransportTypeAirPlay` is reported and to get real location-ID
+samples. Needs a migration that rewrites existing prefs onto the new keys.
 
 ## Phase 3 — UI
 

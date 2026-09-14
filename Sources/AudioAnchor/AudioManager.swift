@@ -7,6 +7,12 @@ import SwiftUI
 final class AudioManager: ObservableObject {
     private let service: AudioServicing
     private let defaults: UserDefaults
+    private let now: () -> Date
+
+    /// How long a device is remembered after it was last seen connected.
+    static let memoryRetention: TimeInterval = 30 * 24 * 60 * 60
+    /// Minimum drift before a `lastSeen` bump is worth writing to disk.
+    static let lastSeenPersistInterval: TimeInterval = 60 * 60
 
     @Published private(set) var connected: [AudioDevice] = []
     @Published private(set) var known: [String: KnownDevice] = [:]
@@ -22,15 +28,18 @@ final class AudioManager: ObservableObject {
         didSet { defaults.set(autoInput, forKey: Keys.autoInput); if autoInput { apply(.input) } }
     }
 
-    init(service: AudioServicing = CoreAudioService(), defaults: UserDefaults = .standard) {
+    init(service: AudioServicing = CoreAudioService(),
+         defaults: UserDefaults = .standard,
+         now: @escaping () -> Date = Date.init) {
         self.service = service
         self.defaults = defaults
+        self.now = now
 
         autoOutput = defaults.object(forKey: Keys.autoOutput) as? Bool ?? true
         autoInput = defaults.object(forKey: Keys.autoInput) as? Bool ?? true
         outputOrder = defaults.stringArray(forKey: Keys.outputOrder) ?? []
         inputOrder = defaults.stringArray(forKey: Keys.inputOrder) ?? []
-        known = Self.loadKnown(defaults)
+        known = Self.loadKnown(defaults, now: now())
 
         refresh()
         service.startListening { [weak self] in self?.refresh() }
@@ -50,15 +59,29 @@ final class AudioManager: ObservableObject {
         let seedInput = inputOrder.isEmpty
 
         var changed = false
+        let now = now()
         for device in devices {
             let entry = KnownDevice(uid: device.uid, name: device.name,
-                                    hasOutput: device.hasOutput, hasInput: device.hasInput)
-            if known[device.uid] != entry { known[device.uid] = entry; changed = true }
+                                    hasOutput: device.hasOutput, hasInput: device.hasInput,
+                                    lastSeen: now)
+            let previous = known[device.uid]
+            known[device.uid] = entry
+            // `lastSeen` moves on every HAL notification, so persisting whenever it
+            // differs would write on every event. Only write when the device itself
+            // changed, or when the stored timestamp has drifted far enough to matter
+            // against a retention window measured in days.
+            if previous == nil
+                || previous?.matchesMetadata(of: entry) == false
+                || now.timeIntervalSince(previous!.lastSeen) > Self.lastSeenPersistInterval {
+                changed = true
+            }
             // New devices go to the BOTTOM so plugging something in never hijacks
             // your default — auto-switch then pulls it back to your top device.
             if device.hasOutput, !outputOrder.contains(device.uid) { outputOrder.append(device.uid); changed = true }
             if device.hasInput, !inputOrder.contains(device.uid) { inputOrder.append(device.uid); changed = true }
         }
+
+        if prune(now: now) { changed = true }
 
         // First-ever population: keep whatever is already the default on top so
         // launching the app changes nothing until you reorder things yourself.
@@ -73,6 +96,29 @@ final class AudioManager: ObservableObject {
 
         if autoOutput { apply(.output) }
         if autoInput { apply(.input) }
+    }
+
+    /// Drop remembered devices that haven't been seen in `memoryRetention`, plus any
+    /// order entries with no device behind them.
+    ///
+    /// This is what bounds device memory: transports like AirPlay mint a fresh UID on
+    /// every registration, so each one looks like a brand-new device and would
+    /// otherwise accumulate forever. A ghost never reappears under its old UID, so it
+    /// ages out; a device you actually use keeps getting its timestamp refreshed.
+    /// Returns whether anything was removed.
+    @discardableResult
+    private func prune(now: Date) -> Bool {
+        let expired = known.values
+            .filter { now.timeIntervalSince($0.lastSeen) > Self.memoryRetention }
+            .map(\.uid)
+        // A connected device was just stamped with `now`, so it can never be expired.
+        for uid in expired { known[uid] = nil }
+
+        let before = (outputOrder.count, inputOrder.count)
+        outputOrder.removeAll { known[$0] == nil }
+        inputOrder.removeAll { known[$0] == nil }
+
+        return !expired.isEmpty || (outputOrder.count, inputOrder.count) != before
     }
 
     /// Force the highest-priority connected device for `direction` to be the system default.
@@ -174,10 +220,16 @@ final class AudioManager: ObservableObject {
         }
     }
 
-    private static func loadKnown(_ defaults: UserDefaults) -> [String: KnownDevice] {
+    private static func loadKnown(_ defaults: UserDefaults, now: Date) -> [String: KnownDevice] {
         guard let data = defaults.data(forKey: Keys.known),
               let list = try? JSONDecoder().decode([KnownDevice].self, from: data) else { return [:] }
-        return Dictionary(list.map { ($0.uid, $0) }, uniquingKeysWith: { first, _ in first })
+        let stamped = list.map { device -> KnownDevice in
+            guard device.lastSeen == KnownDevice.lastSeenUnknown else { return device }
+            var migrated = device
+            migrated.lastSeen = now
+            return migrated
+        }
+        return Dictionary(stamped.map { ($0.uid, $0) }, uniquingKeysWith: { first, _ in first })
     }
 
     private enum Keys {

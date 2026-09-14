@@ -56,3 +56,17 @@ extension AudioDevice {
         AudioDevice(audioObjectID: id, uid: uid, name: name, hasOutput: false, hasInput: true)
     }
 }
+
+/// `UserDefaults` that counts writes per key, so tests can assert that redundant
+/// HAL notifications don't cause preference writes. Comparing stored bytes is not
+/// enough: a redundant write of unchanged data is invisible that way.
+final class CountingUserDefaults: UserDefaults {
+    private(set) var writeCounts: [String: Int] = [:]
+
+    func writes(forKey key: String) -> Int { writeCounts[key] ?? 0 }
+
+    override func set(_ value: Any?, forKey defaultName: String) {
+        writeCounts[defaultName, default: 0] += 1
+        super.set(value, forKey: defaultName)
+    }
+}
