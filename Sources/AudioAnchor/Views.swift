@@ -38,27 +38,22 @@ struct DeviceSection: View {
     let title: String
     let systemImage: String
 
+    /// Rows shown before the list scrolls. Keeps the popover on-screen on a small
+    /// laptop display no matter how many devices are remembered.
+    private static let maxVisibleRows = 8
+
     @State private var draggingUID: String?
     @State private var dragY: CGFloat = 0
     @State private var startIndex = 0
 
     var body: some View {
-        let rows = manager.rows(direction)
+        let rows = manager.visibleRows(direction)
+        let hasAnyDevices = !manager.rows(direction).isEmpty
         VStack(alignment: .leading, spacing: 0) {
-            HStack {
-                Label(title, systemImage: systemImage)
-                    .font(.subheadline.weight(.semibold))
-                Spacer()
-                Toggle("Auto", isOn: autoBinding)
-                    .toggleStyle(.switch)
-                    .controlSize(.mini)
-                    .help("Force the top connected device to stay the default")
-            }
-            .padding(.horizontal, 12)
-            .padding(.vertical, 6)
+            header
 
             if rows.isEmpty {
-                Text("No devices yet")
+                Text(hasAnyDevices ? "No devices connected" : "No devices yet")
                     .font(.callout)
                     .foregroundStyle(.secondary)
                     .padding(.horizontal, 12)
@@ -70,32 +65,84 @@ struct DeviceSection: View {
         }
     }
 
+    private var header: some View {
+        HStack {
+            Label(title, systemImage: systemImage)
+                .font(.subheadline.weight(.semibold))
+            Spacer()
+            Toggle("Auto", isOn: autoBinding)
+                .toggleStyle(.switch)
+                .controlSize(.mini)
+                .help("Force the top connected device to stay the default")
+            optionsMenu
+        }
+        .padding(.horizontal, 12)
+        .padding(.vertical, 6)
+    }
+
+    private var optionsMenu: some View {
+        let offline = manager.offlineCount(direction)
+        return Menu {
+            Toggle("Show Offline Devices", isOn: $manager.showOffline)
+            Divider()
+            Button(offline == 1 ? "Forget 1 Offline Device" : "Forget \(offline) Offline Devices") {
+                manager.forgetOffline(direction)
+            }
+            .disabled(offline == 0)
+        } label: {
+            Image(systemName: "ellipsis.circle")
+        }
+        .menuStyle(.borderlessButton)
+        .menuIndicator(.hidden)
+        .fixedSize()
+        .help("\(title) options")
+    }
+
     @ViewBuilder
     private func deviceList(_ rows: [DeviceRow]) -> some View {
         let line = insertionLine(count: rows.count)
-        ZStack(alignment: .top) {
-            VStack(spacing: 0) {
-                ForEach(Array(rows.enumerated()), id: \.element.id) { index, row in
-                    DeviceRowView(row: row, isDragging: draggingUID == row.device.uid)
-                        .offset(y: draggingUID == row.device.uid ? dragY : 0)
-                        .zIndex(draggingUID == row.device.uid ? 1 : 0)
-                        .contextMenu {
-                            Button("Forget \u{201C}\(row.device.name)\u{201D}") { manager.forget(row.device.uid) }
-                        }
-                        .gesture(rowDrag(uid: row.device.uid, index: index,
-                                         count: rows.count, isConnected: row.isConnected))
+        let fragments = DeviceDisambiguation.fragments(for: rows)
+        ScrollView(.vertical) {
+            ZStack(alignment: .top) {
+                VStack(spacing: 0) {
+                    ForEach(Array(rows.enumerated()), id: \.element.id) { index, row in
+                        DeviceRowView(row: row,
+                                      fragment: fragments[row.device.uid],
+                                      isDragging: draggingUID == row.device.uid)
+                            .offset(y: draggingUID == row.device.uid ? dragY : 0)
+                            .zIndex(draggingUID == row.device.uid ? 1 : 0)
+                            .onTapGesture {
+                                guard row.isConnected else { return }
+                                manager.activate(row.device.uid, direction: direction)
+                            }
+                            .gesture(rowDrag(uid: row.device.uid, index: index, count: rows.count))
+                            .contextMenu { rowMenu(row, index: index) }
+                    }
+                }
+                if let line, draggingUID != nil {
+                    Capsule()
+                        .fill(Color.accentColor)
+                        .frame(height: 2)
+                        .padding(.horizontal, 10)
+                        .offset(y: CGFloat(line) * rowHeight - 1)
+                        .allowsHitTesting(false)
+                        .animation(.easeInOut(duration: 0.12), value: line)
                 }
             }
-            if let line, draggingUID != nil {
-                Capsule()
-                    .fill(Color.accentColor)
-                    .frame(height: 2)
-                    .padding(.horizontal, 10)
-                    .offset(y: CGFloat(line) * rowHeight - 1)
-                    .allowsHitTesting(false)
-                    .animation(.easeInOut(duration: 0.12), value: line)
-            }
         }
+        // Size to content up to the cap. A bare `maxHeight` isn't enough: ScrollView
+        // is greedy on its scroll axis and would pad a two-device list out to the cap.
+        .frame(height: CGFloat(min(rows.count, Self.maxVisibleRows)) * rowHeight)
+    }
+
+    @ViewBuilder
+    private func rowMenu(_ row: DeviceRow, index: Int) -> some View {
+        // Dragging can't scroll the list, so without this a device below the fold
+        // could never be carried to the top in one gesture.
+        Button("Move to Top") { manager.move(row.device.uid, direction: direction, toIndex: 0) }
+            .disabled(index == 0)
+        Divider()
+        Button("Forget \u{201C}\(row.device.name)\u{201D}") { manager.forget(row.device.uid) }
     }
 
     /// Gap index (0...count) where the dragged row will land, or nil if unchanged.
@@ -111,8 +158,10 @@ struct DeviceSection: View {
         return max(0, min(startIndex + slots, count - 1))
     }
 
-    private func rowDrag(uid: String, index: Int, count: Int, isConnected: Bool) -> some Gesture {
-        DragGesture(minimumDistance: 0)
+    /// Reorder only. Clicks are a separate tap gesture: with a zero minimum distance
+    /// every click used to start a "drag", visibly lifting the row before activating.
+    private func rowDrag(uid: String, index: Int, count: Int) -> some Gesture {
+        DragGesture(minimumDistance: 4)
             .onChanged { value in
                 if draggingUID != uid {
                     draggingUID = uid
@@ -120,15 +169,10 @@ struct DeviceSection: View {
                 }
                 dragY = value.translation.height
             }
-            .onEnded { value in
-                let moved = abs(value.translation.height) >= 4 || abs(value.translation.width) >= 4
-                if moved {
-                    let target = targetIndex(count: count)
-                    if target != startIndex {
-                        manager.move(uid, direction: direction, toIndex: target)
-                    }
-                } else if isConnected {
-                    manager.activate(uid, direction: direction)
+            .onEnded { _ in
+                let target = targetIndex(count: count)
+                if target != startIndex {
+                    manager.move(uid, direction: direction, toIndex: target)
                 }
                 draggingUID = nil
                 dragY = 0
@@ -137,8 +181,8 @@ struct DeviceSection: View {
 
     private var autoBinding: Binding<Bool> {
         switch direction {
-        case .output: return Binding(get: { manager.autoOutput }, set: { manager.autoOutput = $0 })
-        case .input: return Binding(get: { manager.autoInput }, set: { manager.autoInput = $0 })
+        case .output: return $manager.autoOutput
+        case .input: return $manager.autoInput
         }
     }
 }
@@ -147,6 +191,8 @@ struct DeviceSection: View {
 /// grip. Tap/drag handling lives in `DeviceSection`.
 struct DeviceRowView: View {
     let row: DeviceRow
+    /// Distinguishes this row from same-named ones; nil when the name is unique.
+    let fragment: String?
     let isDragging: Bool
 
     var body: some View {
@@ -159,11 +205,23 @@ struct DeviceRowView: View {
             Image(systemName: row.isActive ? "checkmark.circle.fill" : "circle")
                 .foregroundStyle(row.isActive ? Color.accentColor : Color.secondary.opacity(0.3))
 
-            Text(row.device.name)
-                .lineLimit(1)
-                .foregroundStyle(row.isConnected ? .primary : .secondary)
+            // Kept on one line so every row stays `rowHeight` tall — the drag math
+            // converts pixel offsets to row indices and assumes uniform rows.
+            HStack(spacing: 4) {
+                Text(row.device.name)
+                    .lineLimit(1)
+                    .foregroundStyle(row.isConnected ? .primary : .secondary)
+                if let fragment {
+                    Text(fragment)
+                        .font(.caption2.monospaced())
+                        .foregroundStyle(.tertiary)
+                        .lineLimit(1)
+                        .fixedSize()
+                        .help(row.device.uid)
+                }
+            }
 
-            Spacer()
+            Spacer(minLength: 4)
 
             if !row.isConnected {
                 Text("offline").font(.caption2).foregroundStyle(.secondary)

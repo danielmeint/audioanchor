@@ -106,20 +106,37 @@ devices of one model would merge.
 confirm `kAudioDeviceTransportTypeAirPlay` is reported and to get real location-ID
 samples. Needs a migration that rewrites existing prefs onto the new keys.
 
-## Phase 3 — UI
+## Phase 3 — UI ✅
 
-- **`ScrollView` per section with a `maxHeight`.** `MenuContentView` is a plain
-  `VStack` at `.frame(width: 300)` with no height cap. At 28pt/row, 14 outputs +
-  9 inputs is ~800pt of rows plus chrome — already taller than the usable area on
-  a 13" MacBook.
-- **Confine the drag to the grip.** `DragGesture(minimumDistance: 0)` currently
-  covers the whole row and will fight the scroll gesture above. It also means a
-  plain click visually "lifts" the row.
-- **Disambiguate duplicate names.** Even after Phase 2 there will legitimately be
-  two `EarPods`. A secondary line (serial tail, or transport: USB / Bluetooth)
-  makes them rankable.
-- **Offline handling** — a hide-offline filter and a bulk "forget all offline",
-  so accumulation is visible and fixable without right-clicking 7 rows.
+- **Scroll cap.** Each section's list is a `ScrollView` sized to its content up to
+  8 rows. A bare `maxHeight` wasn't enough — ScrollView is greedy on its scroll
+  axis and would pad a short list out to the cap. With the real 23-device list the
+  popover measures 630pt, and 246pt with offline devices hidden.
+- **Click vs drag.** *Deviation from the first draft:* the drag stays on the whole
+  row rather than moving to the grip, since a grip-only target is fiddlier and
+  on macOS a click-drag doesn't scroll a ScrollView anyway. The actual defect was
+  `minimumDistance: 0`, which made every click start a "drag" and lift the row;
+  it's now 4pt, with activation on a separate tap gesture.
+- **"Move to Top"** in the row context menu. Dragging can't auto-scroll, so this is
+  the way to carry a device from below the fold to the top in one step.
+- **Duplicate names** get a small monospaced fragment after the name, taken from
+  the part of the colliding UIDs that differs (no per-transport UID parsing). Kept
+  on the same line so rows stay a uniform `rowHeight`, which the drag math needs.
+- **Offline handling.** Section header `…` menu: "Show Offline Devices" (app-wide,
+  persisted, default on) and "Forget N Offline Devices" (per direction).
+  - Hiding is view-only: `visibleRows` for drawing, `rows` for mutations. `move`
+    takes a *visible* index and anchors to the row it lands above, so hidden
+    devices keep their ranks. The naive version swept every hidden device to the
+    bottom on the first reorder — pinned by tests.
+  - Forgetting offline outputs leaves a headset's input rank alone; the device
+    leaves memory only once neither list references it.
+
+**Verification gap.** Logic is covered by tests (49 total, mutation-checked). The
+view itself could not be driven from the terminal: `osascript` lacks Accessibility
+access and `screencapture` lacks Screen Recording, and an in-process render
+harness draws no text and did not register synthesised drag events. Layout was
+confirmed from measured sizes and row geometry, and dragging and scrolling were
+checked by hand in the running build.
 
 ## Phase 4 — Correctness and lifecycle
 

@@ -85,3 +85,41 @@ enum AudioDirection: CaseIterable {
         }
     }
 }
+
+/// Tells same-named devices apart in the UI.
+///
+/// Two EarPods pairs, one webcam remembered once per USB port, a string of AirPlay
+/// registrations — all render under identical names. Rather than parse each
+/// transport's UID format, this looks at what the colliding UIDs have in common:
+/// that shared prefix carries no information, so the fragment shown is the first
+/// few characters *after* it — by construction, the part that differs.
+///
+/// Display only. Unlike the identity work in PLAN.md Phase 2b, a surprising label
+/// here costs a slightly odd caption, never a merged device.
+enum DeviceDisambiguation {
+    static let maxLength = 10
+
+    /// uid → short distinguishing fragment. Empty when there's nothing to tell apart.
+    static func fragments(forUIDs uids: [String]) -> [String: String] {
+        guard let first = uids.first, uids.count > 1 else { return [:] }
+        let shared = uids.dropFirst().reduce(first) { $0.commonPrefix(with: $1) }.count
+
+        var result: [String: String] = [:]
+        for uid in uids {
+            let tail = String(uid.dropFirst(shared))
+            // A uid that is a strict prefix of another has nothing left; show it whole.
+            let source = tail.isEmpty ? uid : tail
+            result[uid] = source.count > maxLength ? source.prefix(maxLength) + "…" : source
+        }
+        return result
+    }
+
+    /// Fragments for every row whose name appears more than once in `rows`.
+    static func fragments(for rows: [DeviceRow]) -> [String: String] {
+        Dictionary(grouping: rows, by: \.device.name).values
+            .filter { $0.count > 1 }
+            .reduce(into: [:]) { result, group in
+                result.merge(fragments(forUIDs: group.map(\.device.uid))) { existing, _ in existing }
+            }
+    }
+}

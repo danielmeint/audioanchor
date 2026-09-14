@@ -27,6 +27,11 @@ final class AudioManager: ObservableObject {
     @Published var autoInput: Bool {
         didSet { defaults.set(autoInput, forKey: Keys.autoInput); if autoInput { apply(.input) } }
     }
+    /// Whether remembered-but-disconnected devices are listed. Defaults to on:
+    /// pre-ranking a device you'll plug in later is a headline feature.
+    @Published var showOffline: Bool {
+        didSet { defaults.set(showOffline, forKey: Keys.showOffline) }
+    }
 
     init(service: AudioServicing = CoreAudioService(),
          defaults: UserDefaults = .standard,
@@ -37,6 +42,7 @@ final class AudioManager: ObservableObject {
 
         autoOutput = defaults.object(forKey: Keys.autoOutput) as? Bool ?? true
         autoInput = defaults.object(forKey: Keys.autoInput) as? Bool ?? true
+        showOffline = defaults.object(forKey: Keys.showOffline) as? Bool ?? true
         outputOrder = defaults.stringArray(forKey: Keys.outputOrder) ?? []
         inputOrder = defaults.stringArray(forKey: Keys.inputOrder) ?? []
         known = Self.loadKnown(defaults, now: now())
@@ -138,6 +144,20 @@ final class AudioManager: ObservableObject {
 
     // MARK: - UI queries
 
+    /// The rows to draw: `rows`, minus disconnected devices when `showOffline` is off.
+    ///
+    /// Views use this; mutations use `rows`, so that hiding a device never changes
+    /// where it sits in the priority order.
+    func visibleRows(_ direction: AudioDirection) -> [DeviceRow] {
+        let all = rows(direction)
+        return showOffline ? all : all.filter(\.isConnected)
+    }
+
+    /// How many remembered devices in this direction are currently disconnected.
+    func offlineCount(_ direction: AudioDirection) -> Int {
+        rows(direction).filter { !$0.isConnected }.count
+    }
+
     /// Devices for a direction in priority order, each tagged connected/active. Includes
     /// remembered-but-disconnected devices so you can pre-rank things you'll plug in later.
     func rows(_ direction: AudioDirection) -> [DeviceRow] {
@@ -167,14 +187,32 @@ final class AudioManager: ObservableObject {
         }
     }
 
-    /// Move `uid` to `index` within the displayed (priority) order for this direction.
+    /// Move `uid` to `index` within the rows currently on screen (`visibleRows`).
+    ///
+    /// The index is relative to what the user can see, which is not the full order
+    /// when offline devices are hidden. Dropping onto visible index `i` means
+    /// "land immediately before whatever is at `i`", and hidden devices keep their
+    /// position relative to that anchor — otherwise reordering one row while
+    /// offline devices were hidden would sweep every hidden device to the bottom
+    /// and silently destroy a ranking the user built.
     func move(_ uid: String, direction: AudioDirection, toIndex index: Int) {
-        var displayed = rows(direction).map(\.device.uid)
-        guard displayed.contains(uid) else { return }
-        displayed.removeAll { $0 == uid }
-        let clamped = max(0, min(index, displayed.count))
-        displayed.insert(uid, at: clamped)
-        rebuild(direction, displayed: displayed)
+        var full = rows(direction).map(\.device.uid)
+        guard full.contains(uid) else { return }
+
+        var visible = visibleRows(direction).map(\.device.uid)
+        visible.removeAll { $0 == uid }
+        let clamped = max(0, min(index, visible.count))
+        // The row the dragged device should end up above, or nil to go last.
+        let anchor = clamped < visible.count ? visible[clamped] : nil
+
+        full.removeAll { $0 == uid }
+        if let anchor, let position = full.firstIndex(of: anchor) {
+            full.insert(uid, at: position)
+        } else {
+            full.append(uid)
+        }
+
+        rebuild(direction, displayed: full)
         if autoEnabled(direction) { apply(direction) }
     }
 
@@ -183,6 +221,29 @@ final class AudioManager: ObservableObject {
         known[uid] = nil
         outputOrder.removeAll { $0 == uid }
         inputOrder.removeAll { $0 == uid }
+        persist()
+    }
+
+    /// Forget every disconnected device in one direction — the bulk version of
+    /// `forget`, for clearing out accumulated entries in one go.
+    ///
+    /// A device that also serves the other direction (a headset) only loses its
+    /// place in *this* list; it stays in memory so the other list is untouched.
+    func forgetOffline(_ direction: AudioDirection) {
+        // Deliberately `rows`, not `visibleRows`: this clears everything offline in
+        // the direction, not just what happens to be on screen.
+        let doomed = rows(direction).filter { !$0.isConnected }.map(\.device.uid)
+        guard !doomed.isEmpty else { return }
+
+        if direction == .output {
+            outputOrder.removeAll { doomed.contains($0) }
+        } else {
+            inputOrder.removeAll { doomed.contains($0) }
+        }
+        // Only drop from memory entirely once nothing references it any more.
+        for uid in doomed where !outputOrder.contains(uid) && !inputOrder.contains(uid) {
+            known[uid] = nil
+        }
         persist()
     }
 
@@ -238,5 +299,6 @@ final class AudioManager: ObservableObject {
         static let outputOrder = "outputOrder"
         static let inputOrder = "inputOrder"
         static let known = "knownDevices"
+        static let showOffline = "showOffline"
     }
 }
