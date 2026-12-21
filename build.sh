@@ -13,7 +13,7 @@ set -euo pipefail
 
 NAME="AudioAnchor"
 BUNDLE_ID="com.danielmeint.audioanchor"
-VERSION="${VERSION:-0.1.0}"
+VERSION="${VERSION:-0.2.0}"
 CONFIG="release"
 SIGN_ID="${SIGN_ID:--}"   # "-" means ad-hoc
 
