@@ -8,7 +8,8 @@ Rank your devices by priority once. Whenever devices connect, disconnect, or mac
 
 - 🎚️ **Priority-based switching** — Set your preferred device order; the top connected device always wins.
 - 🎧 **Independent controls** — Separate priority lists and auto-switch toggles for inputs and outputs.
-- 🧠 **Device memory** — Remembers devices while disconnected so you can pre-rank your setups.
+- 🧠 **Device memory** — Remembers devices while disconnected so you can pre-rank your setups, with automatic 30-day pruning plus show/hide and bulk cleanup for offline entries.
+- 📡 **AirPlay-friendly** — Yields when you explicitly switch to an AirPlay speaker in macOS instead of fighting it, and never remembers dead AirPlay sessions.
 - ⚡️ **Quick switch** — Click any device in the list to immediately set it as default.
 - 🚀 **Launch at login** — Native `SMAppService` integration.
 - 🪶 **Lightweight** — Built with native Swift/SwiftUI; lives quietly in the menu bar. macOS 13+.

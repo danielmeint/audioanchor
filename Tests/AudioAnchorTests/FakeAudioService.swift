@@ -62,6 +62,15 @@ extension AudioDevice {
     static func input(_ name: String, uid: String, id: AudioDeviceID) -> AudioDevice {
         AudioDevice(audioObjectID: id, uid: uid, name: name, hasOutput: false, hasInput: true)
     }
+
+    static func airPlay(
+        uid: String = "90c9b505-a8da-49fd-be16-cafc66985284-7724895734041-Audio",
+        id: AudioDeviceID,
+        name: String = "AirPlay"
+    ) -> AudioDevice {
+        AudioDevice(audioObjectID: id, uid: uid, name: name, hasOutput: true, hasInput: false,
+                    transportType: kAudioDeviceTransportTypeAirPlay)
+    }
 }
 
 /// `UserDefaults` that counts writes per key, so tests can assert that redundant

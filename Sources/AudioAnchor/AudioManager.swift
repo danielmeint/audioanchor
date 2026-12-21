@@ -87,6 +87,11 @@ final class AudioManager: ObservableObject {
         var changed = false
         let now = now()
         for device in devices {
+            // AirPlay sessions are ephemeral macOS overrides: never remember or rank
+            // them, because each session gets a throwaway UID and CoreAudio hides
+            // which physical speaker it points to.
+            guard !device.isAirPlay else { continue }
+
             let entry = KnownDevice(uid: device.uid, name: device.name,
                                     hasOutput: device.hasOutput, hasInput: device.hasInput,
                                     lastSeen: now)
@@ -111,10 +116,11 @@ final class AudioManager: ObservableObject {
 
         // First-ever population: keep whatever is already the default on top so
         // launching the app changes nothing until you reorder things yourself.
-        if seedOutput, let uid = currentOutputUID, outputOrder.first != uid {
+        // Skip ephemeral defaults (AirPlay) that intentionally aren't in `known`.
+        if seedOutput, let uid = currentOutputUID, known[uid] != nil, outputOrder.first != uid {
             outputOrder.removeAll { $0 == uid }; outputOrder.insert(uid, at: 0); changed = true
         }
-        if seedInput, let uid = currentInputUID, inputOrder.first != uid {
+        if seedInput, let uid = currentInputUID, known[uid] != nil, inputOrder.first != uid {
             inputOrder.removeAll { $0 == uid }; inputOrder.insert(uid, at: 0); changed = true
         }
 
@@ -124,20 +130,17 @@ final class AudioManager: ObservableObject {
         if autoInput { apply(.input) }
     }
 
-    /// Drop remembered devices that haven't been seen in `memoryRetention`, plus any
-    /// order entries with no device behind them.
+    /// Drop remembered devices that haven't been seen in `memoryRetention`, any
+    /// legacy AirPlay ghosts persisted by earlier releases, and any order entries
+    /// with no device behind them.
     ///
-    /// This is what bounds device memory: transports like AirPlay mint a fresh UID on
-    /// every registration, so each one looks like a brand-new device and would
-    /// otherwise accumulate forever. A ghost never reappears under its old UID, so it
-    /// ages out; a device you actually use keeps getting its timestamp refreshed.
     /// Returns whether anything was removed.
     @discardableResult
     private func prune(now: Date) -> Bool {
         let expired = known.values
-            .filter { now.timeIntervalSince($0.lastSeen) > Self.memoryRetention }
+            .filter { $0.isLegacyAirPlayGhost || now.timeIntervalSince($0.lastSeen) > Self.memoryRetention }
             .map(\.uid)
-        // A connected device was just stamped with `now`, so it can never be expired.
+        // A connected non-AirPlay device was just stamped with `now`, so it can never be expired.
         for uid in expired { known[uid] = nil }
 
         let before = (outputOrder.count, inputOrder.count)
@@ -149,14 +152,23 @@ final class AudioManager: ObservableObject {
 
     /// Make the highest-priority connected device for `direction` the system default.
     ///
-    /// Walks connected devices in priority order and stops at the first that already
-    /// is, or successfully becomes, the default. A device that refuses the role is
-    /// skipped instead of leaving auto-switch stuck on it, and it never gets the
-    /// checkmark — the UI only marks a device active once CoreAudio accepted it.
+    /// Yields if macOS is currently routing to AirPlay: AirPlay only becomes the
+    /// default when the user explicitly picks a speaker in macOS, so fighting it
+    /// would yank audio back off their HomePod/TV.
+    ///
+    /// Otherwise walks connected devices in priority order and stops at the first
+    /// that already is, or successfully becomes, the default. A device that refuses
+    /// the role is skipped instead of leaving auto-switch stuck on it, and it never
+    /// gets the checkmark — the UI only marks a device active once CoreAudio accepted it.
     private func apply(_ direction: AudioDirection) {
-        let candidates = connected.filter { direction == .output ? $0.hasOutput : $0.hasInput }
-        let byUID = Dictionary(candidates.map { ($0.uid, $0) }, uniquingKeysWith: { first, _ in first })
         let current = service.defaultDeviceID(direction)
+        if let activeAirPlay = connected.first(where: { $0.audioObjectID == current && $0.isAirPlay }) {
+            setCurrent(activeAirPlay.uid, direction)
+            return
+        }
+
+        let candidates = connected.filter { !$0.isAirPlay && (direction == .output ? $0.hasOutput : $0.hasInput) }
+        let byUID = Dictionary(candidates.map { ($0.uid, $0) }, uniquingKeysWith: { first, _ in first })
 
         for uid in order(direction) {
             guard let device = byUID[uid] else { continue }
@@ -169,6 +181,14 @@ final class AudioManager: ObservableObject {
     }
 
     // MARK: - UI queries
+
+    /// The AirPlay device currently acting as the system default for `direction`, if any.
+    /// Shown as a live-only indicator so the user sees that Auto-switch is yielding to macOS.
+    func activeAirPlayDevice(_ direction: AudioDirection) -> AudioDevice? {
+        let current = direction == .output ? currentOutputUID : currentInputUID
+        guard let current else { return nil }
+        return connected.first { $0.uid == current && $0.isAirPlay }
+    }
 
     /// The rows to draw: `rows`, minus disconnected devices when `showOffline` is off.
     ///

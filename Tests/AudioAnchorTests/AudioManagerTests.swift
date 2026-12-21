@@ -232,33 +232,10 @@ final class AudioManagerTests: XCTestCase {
         XCTAssertEqual(manager.rows(.output).map(\.device.uid), ["built-in"])
     }
 
-    // MARK: - Known bugs (Phase 2 will flip these)
+    // MARK: - USB port identity
 
-    /// AirPlay mints a fresh UID on every registration, so device memory grows
-    /// without bound. Phase 2 must collapse these to a single entry; when it
-    /// does, this test should be rewritten to assert a count of 1.
-    func testAirPlayUIDChurnAccumulatesGhostEntries() {
-        let speakers = AudioDevice.output("Speakers", uid: "built-in", id: 1)
-        service.devices = [speakers]
-        service.defaults[.output] = 1
-        let manager = makeManager()
-
-        for (n, tick) in [1250306560031791, 1250318492515083, 1250320737818708].enumerated() {
-            service.devices = [
-                speakers,
-                .output("AirPlay", uid: "c8a402e8-aadb-47b6-b823-159f0bd697c0-\(tick)-Audio",
-                        id: AudioDeviceID(100 + n)),
-            ]
-            service.emitChange()
-        }
-
-        let airplay = manager.rows(.output).filter { $0.device.name == "AirPlay" }
-        XCTAssertEqual(airplay.count, 3, "current behaviour: one ghost per registration")
-        XCTAssertEqual(airplay.filter(\.isConnected).count, 1, "only the newest is real")
-    }
-
-    /// The same USB device in a different port gets a different UID, so it is
-    /// remembered twice and loses its rank. Phase 2 must strip the locationID.
+    /// The same USB device without a hardware serial number gets a different
+    /// locationID-based UID per port; retention pruning bounds stale port entries.
     func testSameUSBDeviceInAnotherPortIsRememberedTwice() {
         service.devices = [.input("HD Pro Webcam C920",
                                   uid: "AppleUSBAudioEngine:Unknown Manufacturer:HD Pro Webcam C920:110000:3",

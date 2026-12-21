@@ -44,7 +44,14 @@ final class CoreAudioService: AudioServicing {
             let hasOutput = channelCount(id, scope: kAudioObjectPropertyScopeOutput) > 0
             let hasInput = channelCount(id, scope: kAudioObjectPropertyScopeInput) > 0
             guard hasOutput || hasInput else { return nil }
-            return AudioDevice(audioObjectID: id, uid: uid, name: name, hasOutput: hasOutput, hasInput: hasInput)
+            return AudioDevice(
+                audioObjectID: id,
+                uid: uid,
+                name: name,
+                hasOutput: hasOutput,
+                hasInput: hasInput,
+                transportType: deviceTransportType(id)
+            )
         }
     }
 
@@ -56,6 +63,16 @@ final class CoreAudioService: AudioServicing {
     private func deviceName(_ id: AudioDeviceID) -> String? {
         var addr = address(kAudioObjectPropertyName)
         return stringProperty(id, &addr)
+    }
+
+    private func deviceTransportType(_ id: AudioDeviceID) -> UInt32 {
+        var addr = address(kAudioDevicePropertyTransportType)
+        var value = UInt32(kAudioDeviceTransportTypeUnknown)
+        var size = UInt32(MemoryLayout<UInt32>.size)
+        guard AudioObjectGetPropertyData(id, &addr, 0, nil, &size, &value) == noErr else {
+            return kAudioDeviceTransportTypeUnknown
+        }
+        return value
     }
 
     private func stringProperty(_ id: AudioObjectID, _ addr: inout AudioObjectPropertyAddress) -> String? {

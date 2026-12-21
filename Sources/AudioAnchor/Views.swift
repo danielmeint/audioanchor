@@ -49,19 +49,26 @@ struct DeviceSection: View {
 
     var body: some View {
         let rows = manager.visibleRows(direction)
+        let activeAirPlay = manager.activeAirPlayDevice(direction)
         let hasAnyDevices = !manager.rows(direction).isEmpty
         VStack(alignment: .leading, spacing: 0) {
             header
 
-            if rows.isEmpty {
+            if let activeAirPlay {
+                ActiveAirPlayRow(device: activeAirPlay)
+            }
+
+            if rows.isEmpty && activeAirPlay == nil {
                 Text(hasAnyDevices ? "No devices connected" : "No devices yet")
                     .font(.callout)
                     .foregroundStyle(.secondary)
                     .padding(.horizontal, 12)
                     .padding(.bottom, 8)
-            } else {
+            } else if !rows.isEmpty {
                 deviceList(rows)
                     .padding(.bottom, 4)
+            } else {
+                Spacer().frame(height: 4)
             }
         }
     }
@@ -202,6 +209,45 @@ struct DeviceSection: View {
         case .output: return $manager.autoOutput
         case .input: return $manager.autoInput
         }
+    }
+}
+
+/// Live-only row shown while macOS is actively routing audio over AirPlay.
+/// Not persisted or reorderable: AudioAnchor yields to native macOS AirPlay
+/// selection rather than fighting it or conflating separate AirPlay speakers.
+struct ActiveAirPlayRow: View {
+    let device: AudioDevice
+
+    var body: some View {
+        HStack(spacing: 8) {
+            Circle()
+                .fill(Color.green)
+                .frame(width: 8, height: 8)
+                .help("Connected")
+
+            Image(systemName: "checkmark.circle.fill")
+                .foregroundStyle(Color.accentColor)
+
+            Text(device.name)
+                .lineLimit(1)
+
+            Spacer(minLength: 4)
+
+            Text("via macOS")
+                .font(.caption2)
+                .foregroundStyle(.secondary)
+
+            Image(systemName: "airplayaudio")
+                .font(.caption)
+                .foregroundStyle(.tertiary)
+        }
+        .frame(height: rowHeight)
+        .padding(.horizontal, 12)
+        .help("Active via macOS AirPlay — auto-switch yields while active. Click a device below to switch back.")
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(device.name)
+        .accessibilityValue("Active via macOS, auto-switch paused")
+        .accessibilityAddTraits(.isSelected)
     }
 }
 

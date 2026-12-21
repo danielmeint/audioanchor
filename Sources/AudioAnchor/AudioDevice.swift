@@ -1,4 +1,5 @@
 import CoreAudio
+import Foundation
 
 /// A live audio device currently present on the system.
 struct AudioDevice: Identifiable, Hashable {
@@ -9,8 +10,32 @@ struct AudioDevice: Identifiable, Hashable {
     let name: String
     let hasOutput: Bool
     let hasInput: Bool
+    /// CoreAudio `kAudioDevicePropertyTransportType` (e.g. USB, Built-in, AirPlay).
+    let transportType: UInt32
 
     var id: String { uid }
+
+    /// CoreAudio creates a fresh, session-scoped HAL device whenever the user picks an
+    /// AirPlay speaker in macOS, with a monotonic-timestamp UID that never reconnects and
+    /// no target speaker name. AudioAnchor treats AirPlay as an ephemeral macOS override
+    /// rather than a rankable device.
+    var isAirPlay: Bool { transportType == kAudioDeviceTransportTypeAirPlay }
+
+    init(
+        audioObjectID: AudioDeviceID,
+        uid: String,
+        name: String,
+        hasOutput: Bool,
+        hasInput: Bool,
+        transportType: UInt32 = kAudioDeviceTransportTypeUnknown
+    ) {
+        self.audioObjectID = audioObjectID
+        self.uid = uid
+        self.name = name
+        self.hasOutput = hasOutput
+        self.hasInput = hasInput
+        self.transportType = transportType
+    }
 }
 
 /// A device we've seen at least once, remembered even while disconnected (device memory).
@@ -20,11 +45,23 @@ struct KnownDevice: Codable, Identifiable, Hashable {
     var hasOutput: Bool
     var hasInput: Bool
     /// When this device was last seen connected. Stale entries are pruned so that
-    /// transports which mint a fresh UID per connection (AirPlay) can't grow the
-    /// list without bound.
+    /// devices no longer in use can't grow the list without bound.
     var lastSeen: Date
 
     var id: String { uid }
+
+    /// Matches AirPlay session ghosts persisted by earlier releases before AirPlay
+    /// became ephemeral: `name == "AirPlay"` with a `<UUID>-<digits>-Audio` UID.
+    var isLegacyAirPlayGhost: Bool {
+        guard name == "AirPlay", uid.hasSuffix("-Audio") else { return false }
+        let stem = uid.dropLast("-Audio".count)
+        guard let lastDash = stem.lastIndex(of: "-") else { return false }
+        let uuidPart = stem[..<lastDash]
+        let tickPart = stem[stem.index(after: lastDash)...]
+        return !tickPart.isEmpty
+            && tickPart.allSatisfy { $0.isASCII && $0.isNumber }
+            && UUID(uuidString: String(uuidPart)) != nil
+    }
 
     /// Identity and capabilities, ignoring `lastSeen`.
     func matchesMetadata(of other: KnownDevice) -> Bool {
@@ -88,14 +125,11 @@ enum AudioDirection: CaseIterable {
 
 /// Tells same-named devices apart in the UI.
 ///
-/// Two EarPods pairs, one webcam remembered once per USB port, a string of AirPlay
-/// registrations — all render under identical names. Rather than parse each
+/// Two EarPods pairs, two identical office monitors, or one webcam remembered on
+/// different USB ports all render under identical names. Rather than parse each
 /// transport's UID format, this looks at what the colliding UIDs have in common:
 /// that shared prefix carries no information, so the fragment shown is the first
 /// few characters *after* it — by construction, the part that differs.
-///
-/// Display only. Unlike the identity work in PLAN.md Phase 2b, a surprising label
-/// here costs a slightly odd caption, never a merged device.
 enum DeviceDisambiguation {
     static let maxLength = 10
 
