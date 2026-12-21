@@ -8,6 +8,12 @@ final class AudioManager: ObservableObject {
     private let service: AudioServicing
     private let defaults: UserDefaults
     private let now: () -> Date
+    /// How long to wait after a HAL notification before refreshing. Connecting a
+    /// device fires the device list and one or both defaults back to back, and each
+    /// refresh re-reads every device; waiting a beat handles the burst once, against
+    /// the settled state. Zero refreshes synchronously on every notification.
+    private let refreshCoalescing: TimeInterval
+    private var pendingRefresh: Task<Void, Never>?
 
     /// How long a device is remembered after it was last seen connected.
     static let memoryRetention: TimeInterval = 30 * 24 * 60 * 60
@@ -35,10 +41,12 @@ final class AudioManager: ObservableObject {
 
     init(service: AudioServicing = CoreAudioService(),
          defaults: UserDefaults = .standard,
-         now: @escaping () -> Date = Date.init) {
+         now: @escaping () -> Date = Date.init,
+         refreshCoalescing: TimeInterval = 0.1) {
         self.service = service
         self.defaults = defaults
         self.now = now
+        self.refreshCoalescing = refreshCoalescing
 
         autoOutput = defaults.object(forKey: Keys.autoOutput) as? Bool ?? true
         autoInput = defaults.object(forKey: Keys.autoInput) as? Bool ?? true
@@ -48,10 +56,22 @@ final class AudioManager: ObservableObject {
         known = Self.loadKnown(defaults, now: now())
 
         refresh()
-        service.startListening { [weak self] in self?.refresh() }
+        service.startListening { [weak self] in self?.hardwareDidChange() }
     }
 
     // MARK: - Snapshot / reconcile
+
+    private func hardwareDidChange() {
+        guard refreshCoalescing > 0 else { return refresh() }
+        guard pendingRefresh == nil else { return }
+        let delay = UInt64(refreshCoalescing * 1_000_000_000)
+        pendingRefresh = Task { [weak self] in
+            try? await Task.sleep(nanoseconds: delay)
+            guard let self else { return }
+            self.pendingRefresh = nil
+            self.refresh()
+        }
+    }
 
     /// Re-read the system, fold new devices into memory, and re-assert priority if auto is on.
     func refresh() {
@@ -127,19 +147,25 @@ final class AudioManager: ObservableObject {
         return !expired.isEmpty || (outputOrder.count, inputOrder.count) != before
     }
 
-    /// Force the highest-priority connected device for `direction` to be the system default.
+    /// Make the highest-priority connected device for `direction` the system default.
+    ///
+    /// Walks connected devices in priority order and stops at the first that already
+    /// is, or successfully becomes, the default. A device that refuses the role is
+    /// skipped instead of leaving auto-switch stuck on it, and it never gets the
+    /// checkmark — the UI only marks a device active once CoreAudio accepted it.
     private func apply(_ direction: AudioDirection) {
-        let order = order(direction)
         let candidates = connected.filter { direction == .output ? $0.hasOutput : $0.hasInput }
         let byUID = Dictionary(candidates.map { ($0.uid, $0) }, uniquingKeysWith: { first, _ in first })
+        let current = service.defaultDeviceID(direction)
 
-        guard let targetUID = order.first(where: { byUID[$0] != nil }),
-              let target = byUID[targetUID] else { return }
-
-        if service.defaultDeviceID(direction) != target.audioObjectID {
-            service.setDefaultDevice(direction, target.audioObjectID)
+        for uid in order(direction) {
+            guard let device = byUID[uid] else { continue }
+            if device.audioObjectID == current || service.setDefaultDevice(direction, device.audioObjectID) {
+                setCurrent(uid, direction)
+                return
+            }
+            NSLog("AudioAnchor: \(device.name) refused to become the default \(direction) device")
         }
-        setCurrent(target.uid, direction)
     }
 
     // MARK: - UI queries
@@ -181,8 +207,8 @@ final class AudioManager: ObservableObject {
         ordered.insert(uid, at: 0)
         rebuild(direction, displayed: ordered)
 
-        if let device = connected.first(where: { $0.uid == uid }) {
-            service.setDefaultDevice(direction, device.audioObjectID)
+        if let device = connected.first(where: { $0.uid == uid }),
+           service.setDefaultDevice(direction, device.audioObjectID) {
             setCurrent(uid, direction)
         }
     }

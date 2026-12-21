@@ -28,7 +28,7 @@ final class OfflineDevicesTests: XCTestCase {
 
     @discardableResult
     private func makeManager() -> AudioManager {
-        manager = AudioManager(service: service, defaults: defaults)
+        manager = AudioManager(service: service, defaults: defaults, refreshCoalescing: 0)
         return manager
     }
 
@@ -113,6 +113,27 @@ final class OfflineDevicesTests: XCTestCase {
         let manager = makeMixedList()
         manager.move("d", direction: .output, toIndex: 1)
         XCTAssertEqual(manager.rows(.output).map(\.device.uid), ["a", "d", "b", "c", "e"])
+    }
+
+    /// The accessibility "Move Up" / "Move Down" actions pass `index ∓ 1`.
+    func testOneStepMovesShiftByExactlyOneAndStopAtTheEnds() {
+        let manager = makeMixedList()   // a, b, c, d, e
+        manager.move("c", direction: .output, toIndex: 3)    // c at 2 → Move Down
+        XCTAssertEqual(manager.rows(.output).map(\.device.uid), ["a", "b", "d", "c", "e"])
+        manager.move("c", direction: .output, toIndex: 2)    // c at 3 → Move Up
+        XCTAssertEqual(manager.rows(.output).map(\.device.uid), ["a", "b", "c", "d", "e"])
+
+        manager.move("a", direction: .output, toIndex: -1)   // top row, Move Up
+        manager.move("e", direction: .output, toIndex: 5)    // bottom row, Move Down
+        XCTAssertEqual(manager.rows(.output).map(\.device.uid), ["a", "b", "c", "d", "e"])
+    }
+
+    func testOneStepMoveWhileHiddenStepsOverHiddenDevices() {
+        let manager = makeMixedList()   // a, b(off), c, d(off), e
+        manager.showOffline = false     // visible: a, c, e
+        manager.move("e", direction: .output, toIndex: 1)    // e at 2 → Move Up
+        XCTAssertEqual(manager.visibleRows(.output).map(\.device.uid), ["a", "e", "c"])
+        XCTAssertEqual(manager.rows(.output).map(\.device.uid), ["a", "b", "e", "c", "d"])
     }
 
     // MARK: - Forget offline

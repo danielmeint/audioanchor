@@ -7,7 +7,6 @@ import ServiceManagement
 /// System Settings › General › Login Items. Callers should surface that.
 enum LoginItem {
     static var status: SMAppService.Status { SMAppService.mainApp.status }
-    static var isEnabled: Bool { status == .enabled }
 
     /// Register/unregister and return the resulting status.
     @discardableResult

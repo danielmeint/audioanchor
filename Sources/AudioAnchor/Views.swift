@@ -1,4 +1,5 @@
 import AppKit
+import ServiceManagement
 import SwiftUI
 
 private let rowHeight: CGFloat = 28
@@ -74,6 +75,8 @@ struct DeviceSection: View {
                 .toggleStyle(.switch)
                 .controlSize(.mini)
                 .help("Force the top connected device to stay the default")
+                // Both sections say "Auto" on screen; context makes that clear visually but not to VoiceOver.
+                .accessibilityLabel("Auto-switch \(title.lowercased())")
             optionsMenu
         }
         .padding(.horizontal, 12)
@@ -117,6 +120,21 @@ struct DeviceSection: View {
                             }
                             .gesture(rowDrag(uid: row.device.uid, index: index, count: rows.count))
                             .contextMenu { rowMenu(row, index: index) }
+                            .accessibilityAction {
+                                guard row.isConnected else { return }
+                                manager.activate(row.device.uid, direction: direction)
+                            }
+                            // Dragging is pointer-only; these make priority editable
+                            // with VoiceOver or any other accessibility client.
+                            .accessibilityAction(named: "Move Up") {
+                                manager.move(row.device.uid, direction: direction, toIndex: index - 1)
+                            }
+                            .accessibilityAction(named: "Move Down") {
+                                manager.move(row.device.uid, direction: direction, toIndex: index + 1)
+                            }
+                            .accessibilityAction(named: "Move to Top") {
+                                manager.move(row.device.uid, direction: direction, toIndex: 0)
+                            }
                     }
                 }
                 if let line, draggingUID != nil {
@@ -195,6 +213,14 @@ struct DeviceRowView: View {
     let fragment: String?
     let isDragging: Bool
 
+    private var accessibilityState: String {
+        switch (row.isActive, row.isConnected) {
+        case (true, _): return "Active"
+        case (false, true): return "Connected"
+        case (false, false): return "Offline"
+        }
+    }
+
     var body: some View {
         HStack(spacing: 8) {
             Circle()
@@ -234,6 +260,12 @@ struct DeviceRowView: View {
         .frame(height: rowHeight)
         .padding(.horizontal, 12)
         .contentShape(Rectangle())
+        // The dot and checkmark are bare images, so without this VoiceOver reads a
+        // list of names with no way to tell which device is connected or active.
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(fragment.map { "\(row.device.name), \($0)" } ?? row.device.name)
+        .accessibilityValue(accessibilityState)
+        .accessibilityAddTraits(row.isActive ? .isSelected : [])
         .background(
             RoundedRectangle(cornerRadius: 6)
                 .fill(isDragging ? Color(nsColor: .controlBackgroundColor) : .clear)
@@ -246,24 +278,19 @@ struct DeviceRowView: View {
 
 /// Launch-at-login toggle (with approval hint) and Quit.
 struct FooterView: View {
-    @State private var launchAtLogin = LoginItem.isEnabled
-    @State private var needsApproval = LoginItem.status == .requiresApproval
+    /// Mirrors `SMAppService` state. Re-read whenever the menu opens, because the
+    /// user can flip the login item in System Settings while the app keeps running.
+    @State private var status = LoginItem.status
 
     var body: some View {
         VStack(spacing: 0) {
-            Toggle("Launch at login", isOn: $launchAtLogin)
+            Toggle("Launch at login", isOn: launchAtLogin)
                 .toggleStyle(.switch)
                 .controlSize(.small)
-                .onChange(of: launchAtLogin) { newValue in
-                    let status = LoginItem.set(newValue)
-                    // Keep the toggle on while approval is pending; it isn't "off".
-                    launchAtLogin = (status == .enabled || status == .requiresApproval)
-                    needsApproval = newValue && status == .requiresApproval
-                }
                 .padding(.horizontal, 12)
                 .padding(.vertical, 6)
 
-            if needsApproval {
+            if status == .requiresApproval {
                 VStack(alignment: .leading, spacing: 3) {
                     HStack(alignment: .top, spacing: 6) {
                         Image(systemName: "exclamationmark.triangle.fill")
@@ -296,5 +323,18 @@ struct FooterView: View {
             .padding(.horizontal, 12)
             .padding(.vertical, 6)
         }
+        .onAppear { status = LoginItem.status }
+    }
+
+    /// Registration happens only in the setter, i.e. only when the user flips the
+    /// switch. Refreshing `status` from the system just redraws. (Previously the
+    /// toggle was a `@State` Bool with an `onChange` that registered, so writing
+    /// the system state back into it would have re-run registration.)
+    private var launchAtLogin: Binding<Bool> {
+        Binding(
+            // Pending approval still counts as on: the item is registered, just not enabled yet.
+            get: { status == .enabled || status == .requiresApproval },
+            set: { status = LoginItem.set($0) }
+        )
     }
 }

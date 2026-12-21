@@ -33,7 +33,7 @@ final class AudioManagerTests: XCTestCase {
     /// Creating a second manager releases the first, simulating a relaunch.
     @discardableResult
     private func makeManager() -> AudioManager {
-        manager = AudioManager(service: service, defaults: defaults)
+        manager = AudioManager(service: service, defaults: defaults, refreshCoalescing: 0)
         return manager
     }
 
@@ -275,9 +275,9 @@ final class AudioManagerTests: XCTestCase {
                        "current behaviour: one entry per USB port")
     }
 
-    /// `apply()` calls `setCurrent` without checking the write succeeded, so the
-    /// UI can show a checkmark on a device that is not actually the default.
-    func testFailedWriteStillMarksTheDeviceActive() {
+    // MARK: - Failed writes
+
+    func testFailedWriteDoesNotMarkTheDeviceActive() {
         let earpods = AudioDevice.output("EarPods", uid: "earpods", id: 7)
         let speakers = AudioDevice.output("Speakers", uid: "built-in", id: 1)
         service.devices = [earpods, speakers]
@@ -290,8 +290,58 @@ final class AudioManagerTests: XCTestCase {
         service.emitChange()
 
         XCTAssertEqual(service.defaultDeviceID(.output), 1, "the write failed")
-        XCTAssertEqual(manager.rows(.output).first(where: \.isActive)?.device.uid, "earpods",
-                       "current behaviour: UI lies about the active device")
+        XCTAssertEqual(manager.rows(.output).first(where: \.isActive)?.device.uid, "built-in",
+                       "the checkmark must follow the real default, not the attempt")
+    }
+
+    func testAutoSwitchFallsBackPastADeviceThatRefusesTheRole() {
+        let virtual = AudioDevice.output("Virtual", uid: "virtual", id: 9)
+        let earpods = AudioDevice.output("EarPods", uid: "earpods", id: 7)
+        let speakers = AudioDevice.output("Speakers", uid: "built-in", id: 1)
+        service.devices = [virtual, earpods, speakers]
+        service.defaults[.output] = 1
+        let manager = makeManager()
+        manager.move("virtual", direction: .output, toIndex: 0)
+        manager.move("earpods", direction: .output, toIndex: 1)
+
+        service.refusedIDs = [9]
+        service.defaults[.output] = 1
+        service.emitChange()
+
+        XCTAssertEqual(service.defaultDeviceID(.output), 7, "next device in line takes over")
+        XCTAssertEqual(manager.rows(.output).first(where: \.isActive)?.device.uid, "earpods")
+    }
+
+    func testActivatingADeviceThatRefusesKeepsTheRealDefaultMarked() {
+        let virtual = AudioDevice.output("Virtual", uid: "virtual", id: 9)
+        let speakers = AudioDevice.output("Speakers", uid: "built-in", id: 1)
+        service.devices = [speakers, virtual]
+        service.defaults[.output] = 1
+        service.refusedIDs = [9]
+        let manager = makeManager()
+        manager.autoOutput = false
+
+        manager.activate("virtual", direction: .output)
+
+        XCTAssertEqual(manager.rows(.output).first?.device.uid, "virtual", "still ranked first")
+        XCTAssertEqual(manager.rows(.output).first(where: \.isActive)?.device.uid, "built-in")
+    }
+
+    /// If the system default is something `allDevices()` doesn't list, no row is
+    /// marked rather than a wrong one. With auto on, the next apply replaces it.
+    func testAnUnlistedDefaultMarksNoRowUntilAutoSwitchReplacesIt() {
+        service.devices = [.output("Speakers", uid: "built-in", id: 1)]
+        service.defaults[.output] = 1
+        let manager = makeManager()
+        manager.autoOutput = false
+
+        service.defaults[.output] = 42   // not a device we can enumerate
+        service.emitChange()
+        XCTAssertNil(manager.rows(.output).first(where: \.isActive))
+
+        manager.autoOutput = true
+        XCTAssertEqual(service.defaultDeviceID(.output), 1)
+        XCTAssertEqual(manager.rows(.output).first(where: \.isActive)?.device.uid, "built-in")
     }
 
     // MARK: - Lifecycle
@@ -299,5 +349,30 @@ final class AudioManagerTests: XCTestCase {
     func testManagerSubscribesToHardwareChanges() {
         makeManager()
         XCTAssertTrue(service.isListening)
+    }
+
+    func testABurstOfNotificationsRefreshesOnceAgainstTheSettledState() async throws {
+        let speakers = AudioDevice.output("Speakers", uid: "built-in", id: 1)
+        let earpods = AudioDevice.output("EarPods", uid: "earpods", id: 7)
+        service.devices = [speakers]
+        service.defaults[.output] = 1
+        let manager = AudioManager(service: service, defaults: defaults, refreshCoalescing: 0.05)
+        self.manager = manager
+        let readsAfterLaunch = service.allDevicesCalls
+
+        // Plugging in fires several property changes; the state settles mid-burst.
+        service.emitChange()
+        service.devices = [speakers, earpods]
+        service.emitChange()
+        service.defaults[.output] = 7
+        service.emitChange()
+        XCTAssertEqual(service.allDevicesCalls, readsAfterLaunch, "nothing runs mid-burst")
+
+        try await Task.sleep(nanoseconds: 200_000_000)
+
+        XCTAssertEqual(service.allDevicesCalls, readsAfterLaunch + 1, "one refresh for the burst")
+        XCTAssertEqual(manager.rows(.output).map(\.device.uid), ["built-in", "earpods"],
+                       "and it saw the final device list")
+        XCTAssertEqual(service.defaultDeviceID(.output), 1, "auto-switch still restored the speakers")
     }
 }

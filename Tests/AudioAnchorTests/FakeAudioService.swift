@@ -11,13 +11,20 @@ final class FakeAudioService: AudioServicing {
     var defaults: [AudioDirection: AudioDeviceID] = [:]
     /// When true, `setDefaultDevice` reports failure and changes nothing.
     var failWrites = false
+    /// Devices that refuse to become the default, like some virtual devices do.
+    var refusedIDs: Set<AudioDeviceID> = []
 
     /// Every `setDefaultDevice` call, in order — including redundant ones.
     private(set) var writes: [(direction: AudioDirection, id: AudioDeviceID)] = []
     private(set) var isListening = false
-    private var handler: (() -> Void)?
+    /// How many times the device list was read — one per manager refresh.
+    private(set) var allDevicesCalls = 0
+    private var handler: (@MainActor @Sendable () -> Void)?
 
-    func allDevices() -> [AudioDevice] { devices }
+    func allDevices() -> [AudioDevice] {
+        allDevicesCalls += 1
+        return devices
+    }
 
     func defaultDeviceID(_ direction: AudioDirection) -> AudioDeviceID {
         defaults[direction] ?? 0
@@ -26,12 +33,12 @@ final class FakeAudioService: AudioServicing {
     @discardableResult
     func setDefaultDevice(_ direction: AudioDirection, _ id: AudioDeviceID) -> Bool {
         writes.append((direction, id))
-        guard !failWrites else { return false }
+        guard !failWrites, !refusedIDs.contains(id) else { return false }
         defaults[direction] = id
         return true
     }
 
-    func startListening(_ handler: @escaping () -> Void) {
+    func startListening(_ handler: @escaping @MainActor @Sendable () -> Void) {
         isListening = true
         self.handler = handler
     }
@@ -42,7 +49,7 @@ final class FakeAudioService: AudioServicing {
     }
 
     /// Simulate a CoreAudio property-change notification.
-    func emitChange() { handler?() }
+    @MainActor func emitChange() { handler?() }
 }
 
 // MARK: - Fixtures

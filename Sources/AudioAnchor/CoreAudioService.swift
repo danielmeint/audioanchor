@@ -11,6 +11,10 @@ final class CoreAudioService: AudioServicing {
     private let systemObject = AudioObjectID(kAudioObjectSystemObject)
     private var listeners: [(AudioObjectPropertyAddress, AudioObjectPropertyListenerBlock)] = []
 
+    deinit {
+        stopListening()
+    }
+
     // MARK: - Address helper
 
     private func address(
@@ -108,14 +112,19 @@ final class CoreAudioService: AudioServicing {
 
     // MARK: - Change observation
 
-    /// Fires `handler` (on the main queue) whenever the device list or a default device changes.
-    func startListening(_ handler: @escaping () -> Void) {
+    /// Fires `handler` on the main actor whenever the device list or a default device changes.
+    func startListening(_ handler: @escaping @MainActor @Sendable () -> Void) {
         let selectors: [AudioObjectPropertySelector] = [
             kAudioHardwarePropertyDevices,
             kAudioHardwarePropertyDefaultOutputDevice,
             kAudioHardwarePropertyDefaultInputDevice,
         ]
-        let block: AudioObjectPropertyListenerBlock = { _, _ in handler() }
+        // The block runs on the main queue passed below, but that is a runtime fact the
+        // compiler can't see. Hop to the main actor explicitly rather than assume it;
+        // `MainActor.assumeIsolated` would say it more cheaply but needs macOS 14.
+        let block: AudioObjectPropertyListenerBlock = { _, _ in
+            Task { @MainActor in handler() }
+        }
         for selector in selectors {
             var addr = address(selector)
             if AudioObjectAddPropertyListenerBlock(systemObject, &addr, DispatchQueue.main, block) == noErr {

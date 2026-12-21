@@ -13,8 +13,8 @@ protocol AudioServicing: AnyObject {
     @discardableResult
     func setDefaultDevice(_ direction: AudioDirection, _ id: AudioDeviceID) -> Bool
 
-    /// Fires `handler` (on the main queue) whenever the device list or a default device changes.
-    func startListening(_ handler: @escaping () -> Void)
+    /// Fires `handler` on the main actor whenever the device list or a default device changes.
+    func startListening(_ handler: @escaping @MainActor @Sendable () -> Void)
 
     func stopListening()
 }

@@ -38,7 +38,7 @@ final class DeviceMemoryTests: XCTestCase {
     @discardableResult
     private func makeManager() -> AudioManager {
         manager = AudioManager(service: service, defaults: defaults,
-                               now: { [unowned self] in self.clock })
+                               now: { [unowned self] in self.clock }, refreshCoalescing: 0)
         return manager
     }
 
